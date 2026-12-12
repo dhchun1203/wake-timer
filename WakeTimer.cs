@@ -12,7 +12,7 @@ using System.Threading;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("절전과 켜기 예약")]
-[assembly: AssemblyVersion("4.0.0.0")]
+[assembly: AssemblyVersion("4.1.0.0")]
 
 static class Native
 {
@@ -437,7 +437,7 @@ static class Sleeper
         if (slept >= 1) return null;
         return bypassAway
             ? "절전에 들어가지 못했어요. 다른 프로그램이나 윈도우가 막았을 수 있어요. 시작 메뉴에서 절전을 눌러 보세요."
-            : "실제로는 잠들지 않았어요. 다른 프로그램이 컴퓨터를 켜 두고 있을 수 있으니, 다시 예약하고 \"예\"를 골라 보세요.";
+            : "실제로는 잠들지 않았어요. 다른 프로그램이 컴퓨터를 켜 두고 있을 수 있으니, 다음에는 \"예, 끄고 절전\"을 골라 보세요.";
     }
 
     // 전원 설정을 바꾸기 전에 먼저 묻는다. 취소하면 false.
@@ -685,6 +685,7 @@ class FlatBtn : Button
     public string Icon;
     public bool IconOnly, IconPlain;
     public Kind Kind;
+    public float Radius;
     bool hot, down;
 
     public FlatBtn()
@@ -723,7 +724,7 @@ class FlatBtn : Button
             else if (edge != Color.Empty) edge = Ui.Muted;
         }
         RectangleF r = new RectangleF(0, 0, Width, Height);
-        float rad = Ui.Px(Kind == Kind.Add ? 14 : 10);
+        float rad = Ui.Px(Radius > 0 ? Radius : Kind == Kind.Add ? 14 : 10);
         if (down && on) r.Inflate(-Ui.K, -Ui.K);
         Ui.Fill(g, r, rad, back);
         if (edge != Color.Empty) Ui.Stroke(g, r, rad, edge, Math.Max(1, Ui.K), Kind == Kind.Add);
@@ -1250,6 +1251,8 @@ class Header : Panel
     List<Span> awake = new List<Span>();
     DateTime? wakeAt, sleepAt;
     int minute = -1;
+    // 오른쪽 위 단추들과 겹치지 않는 글자 폭(100% 기준)
+    public const int TextWidth = 470;
 
     public Header()
     {
@@ -1284,8 +1287,8 @@ class Header : Panel
         Graphics g = e.Graphics;
         g.Clear(BackColor);
         Ui.Icon1(g, icon, Ui.Glyph(25F), new Rectangle(Ui.Px(28), Ui.Px(14), Ui.Px(40), Ui.Px(52)), Ui.Dawn, false);
-        Ui.Text(g, title, Ui.Bold(18F), new Rectangle(Ui.Px(80), Ui.Px(8), Ui.Px(560), Ui.Px(38)), Color.White, Ui.Middle);
-        Ui.Text(g, sub, Ui.Body(10F), new Rectangle(Ui.Px(80), Ui.Px(44), Ui.Px(560), Ui.Px(24)), Ui.NightSoft, Ui.Middle);
+        Ui.Text(g, title, Ui.Bold(18F), new Rectangle(Ui.Px(80), Ui.Px(8), Ui.Px(TextWidth), Ui.Px(38)), Color.White, Ui.Middle);
+        Ui.Text(g, sub, Ui.Body(10F), new Rectangle(Ui.Px(80), Ui.Px(44), Ui.Px(TextWidth), Ui.Px(24)), Ui.NightSoft, Ui.Middle);
 
         float x = Ui.Px(28), w = Width - Ui.Px(56), y = Ui.Px(98), h = Ui.Px(14);
         Ui.Fill(g, new RectangleF(x, y, w, h), h / 2, Ui.NightLift);
@@ -1711,7 +1714,7 @@ class RoutinePage : Panel
         return empty;
     }
 
-    void Say(string text, bool error)
+    public void Say(string text, bool error)
     {
         message.Icon = error ? Ui.Warn : Ui.Info;
         message.Text = text;
@@ -1908,6 +1911,7 @@ class MainForm : Form
     readonly FlatBtn wakeReserve = new FlatBtn();
     readonly FlatBtn wakeCancel = new FlatBtn();
     readonly FlatBtn sleepNow = new FlatBtn();
+    readonly FlatBtn napNow = new FlatBtn();
     readonly Switch keep = new Switch();
     readonly RoundPanel keepBox = new RoundPanel();
     readonly WrapUpDown keepMinutes = new WrapUpDown(5, 1440);
@@ -1958,6 +1962,11 @@ class MainForm : Form
         header.Controls.Add(pill);
         Tab(onceTab, pill, Ui.Calendar, "한 번 예약", 4, 0);
         Tab(routineTab, pill, Ui.Repeat, "매주 루틴", 144, 1);
+        // 두 탭 어디서든 바로 재울 수 있게 맨 위에 둔다.
+        napNow.Radius = 22;
+        Ui.AddButton(header, napNow, Ui.Moon, "지금 절전", 592, 16, 124, 44, Kind.Night, 1);
+        napNow.AccessibleName = "지금 바로 절전";
+        pill.TabIndex = 2;
         header.TabIndex = 0;
         once.TabIndex = 2;
         routine.TabIndex = 3;
@@ -2032,6 +2041,7 @@ class MainForm : Form
         sleepCancel.Click += delegate { Cancel(Booking.Sleep, "절전"); };
         wakeReserve.Click += delegate { ReserveWake(); };
         wakeCancel.Click += delegate { Cancel(Booking.Wake, "켜기"); };
+        napNow.Click += delegate { SleepRightNow(); };
         sleepNow.Click += delegate
         {
             if (countdown > 0) StopCountdown("절전을 멈췄어요. 켜기 예약은 그대로 있어요.");
@@ -2200,9 +2210,57 @@ class MainForm : Form
         catch (Exception e) { ReadStatus(); Say("취소하지 못했어요. " + e.Message, true); }
     }
 
+    // 지금 보고 있는 탭에 알린다.
+    void SayHere(string text, bool error)
+    {
+        if (routineTab.Checked) routine.Say(text, error); else Say(text, error);
+    }
+
+    // 예약 없이 바로 재운다. 5초 동안 멈출 수 있는 창을 띄운다.
+    void SleepRightNow()
+    {
+        if (countdown > 0) return;
+        try
+        {
+            DateTime? wake = Scheduler.NextWake();
+            if (wake != null && wake < DateTime.Now.AddSeconds(60))
+            {
+                SayHere("곧 켜기 예약 시각(" + Ui.Nice(wake.Value) + ")이라 절전하지 않았어요.", true);
+                return;
+            }
+        }
+        catch (Exception e) { SayHere("켜기 예약을 확인하지 못해 절전하지 않았어요. " + e.Message, true); return; }
+        bool bypass;
+        if (!Sleeper.AskAway(this, out bypass)) return;
+        bool created;
+        Mutex one = new Mutex(true, Booking.Sleep + ".alert", out created);
+        if (!created)
+        {
+            one.Close();
+            SayHere("이미 절전 알림창이 떠 있어요. 그 창에서 멈추거나 바로 절전할 수 있어요.", true);
+            return;
+        }
+        int code;
+        string error;
+        using (CountdownForm form = new CountdownForm(bypass, true))
+        {
+            // 결과만 보여 주는 동안에는 예약 알림을 막지 않는다.
+            form.Finished = delegate { if (one != null) { one.Close(); one = null; } };
+            form.ShowDialog(this);
+            form.Finished();
+            code = form.Code;
+            error = form.Error;
+        }
+        ReadStatus();
+        RefreshAll();
+        if (code == 0) SayHere("절전했다가 깨어났어요.", false);
+        else if (code == 1) SayHere(error, true);
+        else if (code == 4) SayHere("절전을 멈췄어요.", false);
+    }
+
     void SetInputs(bool on)
     {
-        onceTab.Enabled = routineTab.Enabled = on;
+        onceTab.Enabled = routineTab.Enabled = napNow.Enabled = on;
         sleepTime.SetOn(on);
         wakeTime.SetOn(on);
         keep.Enabled = on;
@@ -2276,17 +2334,26 @@ class CountdownForm : Form
     readonly FlatBtn now = new FlatBtn();
     readonly Ring ring = new Ring();
     readonly System.Windows.Forms.Timer tick = new System.Windows.Forms.Timer();
-    readonly DateTime end = DateTime.Now.AddSeconds(Total);
+    readonly DateTime end;
     readonly bool bypassAway;
+    readonly bool manual;
+    readonly int total;
     public int Code = 4;
+    public string Error;
     public Action Finished;
 
-    // 다른 창에서 글자를 치는 중에 포커스를 빼앗지 않는다.
-    protected override bool ShowWithoutActivation { get { return true; } }
+    // 예약 알림은 다른 창에서 글자를 치는 중에 포커스를 빼앗지 않는다. 직접 누른 경우는 바로 받는다.
+    protected override bool ShowWithoutActivation { get { return !manual; } }
 
-    public CountdownForm(bool bypassAway)
+    public CountdownForm(bool bypassAway) : this(bypassAway, false) { }
+
+    // manual: "지금 절전" 단추로 연 경우. 짧게 세고, Esc로 멈출 수 있다.
+    public CountdownForm(bool bypassAway, bool manual)
     {
         this.bypassAway = bypassAway;
+        this.manual = manual;
+        total = manual ? 5 : Total;
+        end = DateTime.Now.AddSeconds(total);
         SuspendLayout();
         Ui.Setup(this, 480, 224, Ui.Night);
         MinimizeBox = false;
@@ -2295,10 +2362,11 @@ class CountdownForm : Form
         Controls.Add(ring);
         title = Ui.AddLabel(this, null, "", 140, 20, 312, 36, Ui.Bold(16F), Color.White);
         title.TextAlign = ContentAlignment.MiddleLeft;
-        detail = Ui.AddLabel(this, null, "예약한 절전 시각이에요. 저장하지 않은 작업이 있으면 멈추고 저장하세요.", 140, 58, 312, 84, Ui.Body(10F), Ui.NightSoft);
+        detail = Ui.AddLabel(this, null, (manual ? "지금 바로 절전해요." : "예약한 절전 시각이에요.") + " 저장하지 않은 작업이 있으면 멈추고 저장하세요.", 140, 58, 312, 84, Ui.Body(10F), Ui.NightSoft);
         Ui.AddButton(this, stop, Ui.Pause, "멈추기", 28, 152, 244, 48, Kind.Dawn, 0);
         Ui.AddButton(this, now, Ui.Moon, "지금 절전", 284, 152, 168, 48, Kind.Night, 1);
         stop.Click += delegate { Close(); };
+        if (manual) CancelButton = stop;
         now.Click += delegate { Sleep(); };
         tick.Interval = 250;
         tick.Tick += delegate { Show1(); };
@@ -2316,7 +2384,7 @@ class CountdownForm : Form
         if (left < -30) { Code = 5; Close(); return; }
         if (left <= 0) { Sleep(); return; }
         title.Text = (int)Math.Ceiling(left) + "초 뒤 절전해요";
-        ring.Part = (float)(left / Total);
+        ring.Part = (float)(left / total);
         ring.Invalidate();
     }
 
@@ -2341,6 +2409,7 @@ class CountdownForm : Form
         }
         if (error == null) { Code = 0; Close(); return; }
         Code = 1;
+        Error = error;
         if (Finished != null) Finished();
         title.Text = "절전하지 못했어요";
         title.ForeColor = Ui.Dawn;
